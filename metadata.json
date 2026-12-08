@@ -1,0 +1,6 @@
+{
+  "name": "Socializor Cloud",
+  "description": "Cloud storage workspace that stores uncompressed file chunks in Telegram channels while syncing each user's folder structure and file index in their Google Drive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
