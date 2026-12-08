@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import multer from 'multer';
@@ -151,6 +152,29 @@ function pruneExpiredStreams(): void {
   for (const [id, manifest] of streamManifests.entries()) {
     if (manifest.expiresAt <= now) {
       streamManifests.delete(id);
+    }
+  }
+}
+
+interface UploadPartSession {
+  uid: string;
+  tempPath: string;
+  expectedSlices: number;
+  receivedSlices: number;
+  bytesReceived: number;
+  expiresAt: number;
+}
+
+const UPLOAD_SESSION_ID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
+const MAX_ASSEMBLED_CHUNK_BYTES = 25 * 1024 * 1024;
+const uploadPartSessions = new Map<string, UploadPartSession>();
+
+function pruneExpiredUploadSessions(): void {
+  const now = Date.now();
+  for (const [id, session] of uploadPartSessions.entries()) {
+    if (session.expiresAt <= now) {
+      uploadPartSessions.delete(id);
+      fs.promises.unlink(session.tempPath).catch(() => {});
     }
   }
 }
@@ -496,6 +520,223 @@ async function createApp() {
       }
     }
   );
+
+  app.post(
+    '/api/telegram/upload-part',
+    requireAuth,
+    uploadMiddleware.single('slice'),
+    async (req: Request, res: Response) => {
+      pruneExpiredUploadSessions();
+      const authUser = (req as Request & { authUser?: CachedAuthUser }).authUser;
+      const sliceFile = req.file;
+      if (!sliceFile) {
+        res.status(400).json({ error: 'Missing slice payload.' });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        sessionId?: string;
+        sliceIndex?: string;
+        totalSlices?: string;
+      };
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+      if (!UPLOAD_SESSION_ID_REGEX.test(sessionId)) {
+        res.status(400).json({ error: 'Invalid upload sessionId.' });
+        return;
+      }
+
+      const sliceIndex = Number.parseInt(body.sliceIndex || '', 10);
+      const totalSlices = Number.parseInt(body.totalSlices || '', 10);
+      if (
+        !Number.isInteger(sliceIndex) ||
+        !Number.isInteger(totalSlices) ||
+        sliceIndex < 0 ||
+        totalSlices < 1 ||
+        sliceIndex >= totalSlices ||
+        totalSlices > 128
+      ) {
+        res.status(400).json({ error: 'Invalid slice index or count.' });
+        return;
+      }
+
+      let session = uploadPartSessions.get(sessionId);
+      if (sliceIndex === 0) {
+        if (session) {
+          uploadPartSessions.delete(sessionId);
+          await fs.promises.unlink(session.tempPath).catch(() => {});
+        }
+        if (uploadPartSessions.size > 200) {
+          pruneExpiredUploadSessions();
+        }
+        const tempPath = path.join(
+          os.tmpdir(),
+          `socializor-part-${sessionId}-${crypto.randomUUID()}.bin`
+        );
+        session = {
+          uid: authUser?.uid || '',
+          tempPath,
+          expectedSlices: totalSlices,
+          receivedSlices: 0,
+          bytesReceived: 0,
+          expiresAt: Date.now() + 15 * 60 * 1000,
+        };
+        uploadPartSessions.set(sessionId, session);
+      } else if (!session) {
+        res.status(409).json({
+          code: 'UPLOAD_SESSION_MISSING',
+          error: 'Upload slice session expired or missing. Restarting chunk upload.',
+        });
+        return;
+      }
+
+      if (session.uid !== (authUser?.uid || '')) {
+        res.status(403).json({ error: 'Forbidden upload session access.' });
+        return;
+      }
+      if (sliceIndex !== session.receivedSlices || totalSlices !== session.expectedSlices) {
+        res.status(409).json({
+          error: `Unexpected slice order (expected ${session.receivedSlices}, got ${sliceIndex}).`,
+        });
+        return;
+      }
+      if (session.bytesReceived + sliceFile.size > MAX_ASSEMBLED_CHUNK_BYTES) {
+        uploadPartSessions.delete(sessionId);
+        await fs.promises.unlink(session.tempPath).catch(() => {});
+        res.status(413).json({ error: 'Assembled chunk exceeds 25 MB limit.' });
+        return;
+      }
+
+      await fs.promises.appendFile(session.tempPath, sliceFile.buffer);
+      session.receivedSlices += 1;
+      session.bytesReceived += sliceFile.size;
+      session.expiresAt = Date.now() + 15 * 60 * 1000;
+
+      res.json({
+        ok: true,
+        sessionId,
+        receivedSlices: session.receivedSlices,
+        bytesReceived: session.bytesReceived,
+      });
+    }
+  );
+
+  app.post('/api/telegram/upload-commit', requireAuth, async (req: Request, res: Response) => {
+    pruneExpiredUploadSessions();
+    const authUser = (req as Request & { authUser?: CachedAuthUser }).authUser;
+    const body = (req.body || {}) as {
+      sessionId?: string;
+      fileId?: string;
+      fileName?: string;
+      partIndex?: number;
+      totalParts?: number;
+      botToken?: string;
+      channelId?: string;
+      apiBaseUrl?: string;
+    };
+
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+    if (!UPLOAD_SESSION_ID_REGEX.test(sessionId)) {
+      res.status(400).json({ error: 'Invalid upload sessionId.' });
+      return;
+    }
+
+    const session = uploadPartSessions.get(sessionId);
+    if (!session) {
+      res.status(409).json({
+        code: 'UPLOAD_SESSION_MISSING',
+        error: 'Upload slice session expired or not found.',
+      });
+      return;
+    }
+    if (session.uid !== (authUser?.uid || '')) {
+      res.status(403).json({ error: 'Forbidden upload session access.' });
+      return;
+    }
+    if (session.receivedSlices !== session.expectedSlices) {
+      res.status(400).json({
+        error: `Incomplete chunk slices (${session.receivedSlices}/${session.expectedSlices}).`,
+      });
+      return;
+    }
+
+    const creds = resolveTelegramCredentials({
+      botToken: body.botToken,
+      channelId: body.channelId,
+      apiBaseUrl: body.apiBaseUrl,
+    });
+    if (creds.ok === false) {
+      res.status(400).json({ error: creds.error });
+      return;
+    }
+
+    uploadPartSessions.delete(sessionId);
+
+    try {
+      const assembledBuffer = await fs.promises.readFile(session.tempPath);
+      const virtualFileId = (body.fileId || crypto.randomUUID()).trim();
+      const originalName = (body.fileName || 'file.bin').trim();
+      const partIndex = Math.max(0, Number(body.partIndex) || 0);
+      const totalParts = Math.max(1, Number(body.totalParts) || 1);
+
+      const uploadFilename =
+        totalParts > 1 ? `${originalName}.part${String(partIndex + 1).padStart(3, '0')}` : originalName;
+
+      const caption = formatChunkCaption({
+        fileId: virtualFileId,
+        partIndex,
+        totalParts,
+        fileName: originalName,
+      });
+
+      const form = new FormData();
+      form.append('chat_id', creds.channelId);
+      form.append('caption', caption);
+      form.append('disable_notification', 'true');
+      const blob = new Blob([new Uint8Array(assembledBuffer)], {
+        type: 'application/octet-stream',
+      });
+      form.append('document', blob, uploadFilename);
+
+      const tgRes = await telegramFetchWithRetry(
+        `${creds.baseUrl}/bot${creds.botToken}/sendDocument`,
+        {
+          method: 'POST',
+          body: form,
+        }
+      );
+
+      const tgData = await parseTelegramJsonResponse<{
+        ok: boolean;
+        description?: string;
+        result?: {
+          message_id: number;
+          document?: { file_id: string; file_size?: number };
+        };
+      }>(tgRes, 'sendDocument');
+
+      if (!tgRes.ok || !tgData.ok || !tgData.result?.document?.file_id) {
+        res.status(502).json({
+          error: tgData.description || 'Telegram sendDocument rejected the file upload.',
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        channelId: creds.channelId,
+        partIndex,
+        messageId: tgData.result.message_id,
+        fileId: tgData.result.document.file_id,
+        size: assembledBuffer.byteLength,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Telegram upload error.',
+      });
+    } finally {
+      await fs.promises.unlink(session.tempPath).catch(() => {});
+    }
+  });
 
   app.post('/api/telegram/prepare-stream', requireAuth, async (req: Request, res: Response) => {
     pruneExpiredStreams();

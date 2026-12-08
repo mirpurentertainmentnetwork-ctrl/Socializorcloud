@@ -68,6 +68,81 @@ export interface ChunkUploadProgress {
   speedBps: number;
 }
 
+const HTTP_UPLOAD_SLICE_BYTES = 4 * 1024 * 1024; // 4 MB per HTTP request to avoid proxy body limits
+
+async function verifyBackendHealth(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/health');
+    if (!res.ok) return false;
+    const data = await parseJsonResponse<{ ok?: boolean }>(res, 'Backend health');
+    return Boolean(data?.ok);
+  } catch {
+    return false;
+  }
+}
+
+async function uploadSingleDirectChunk(params: {
+  file: File;
+  sliceBlob: Blob;
+  virtualFileId: string;
+  partIndex: number;
+  totalParts: number;
+  settings: TelegramSettings;
+  signal?: AbortSignal;
+}): Promise<{ channelId?: string; messageId: number; fileId: string; size: number }> {
+  const { file, sliceBlob, virtualFileId, partIndex, totalParts, settings, signal } = params;
+  const headers = await buildAuthHeaders();
+  const form = new FormData();
+  form.append('chunk', sliceBlob, file.name);
+  form.append('fileId', virtualFileId);
+  form.append('fileName', file.name);
+  form.append('partIndex', String(partIndex));
+  form.append('totalParts', String(totalParts));
+
+  if (settings.useCustomConfig) {
+    if (settings.botToken.trim()) form.append('botToken', settings.botToken.trim());
+    if (settings.channelId.trim()) form.append('channelId', settings.channelId.trim());
+    if (settings.apiBaseUrl.trim()) form.append('apiBaseUrl', settings.apiBaseUrl.trim());
+  }
+
+  const res = await fetch('/api/telegram/upload', {
+    method: 'POST',
+    headers,
+    body: form,
+    signal,
+  });
+
+  if (res.status === 404) {
+    const backendAlive = await verifyBackendHealth();
+    if (!backendAlive) {
+      throw new Error(
+        'Backend upload service (/api) is not reachable at this URL (HTTP 404). Make sure the Express server is running instead of static-only hosting.'
+      );
+    }
+  }
+
+  const data = await parseJsonResponse<{
+    ok?: boolean;
+    error?: string;
+    channelId?: string;
+    partIndex?: number;
+    messageId?: number;
+    fileId?: string;
+    size?: number;
+  }>(res, `Chunk ${partIndex + 1}/${totalParts} upload`);
+
+  if (!res.ok || !data.ok || !data.fileId || !data.messageId) {
+    throw new Error(data.error || `Chunk ${partIndex + 1}/${totalParts} upload failed.`);
+  }
+
+  return {
+    channelId: data.channelId,
+    messageId: data.messageId,
+    fileId: data.fileId,
+    size: data.size ?? sliceBlob.size,
+  };
+}
+
 export async function uploadFileInChunksToTelegram(params: {
   file: File;
   virtualFileId: string;
@@ -88,57 +163,167 @@ export async function uploadFileInChunksToTelegram(params: {
       throw new DOMException('Upload cancelled', 'AbortError');
     }
 
-    const headers = await buildAuthHeaders();
-    const sliceBlob = file.slice(sliceSpec.start, sliceSpec.end);
-    const form = new FormData();
-    form.append('chunk', sliceBlob, file.name);
-    form.append('fileId', virtualFileId);
-    form.append('fileName', file.name);
-    form.append('partIndex', String(sliceSpec.partIndex));
-    form.append('totalParts', String(totalParts));
+    const chunkBlob = file.slice(sliceSpec.start, sliceSpec.end);
 
-    if (settings.useCustomConfig) {
-      if (settings.botToken.trim()) form.append('botToken', settings.botToken.trim());
-      if (settings.channelId.trim()) form.append('channelId', settings.channelId.trim());
-      if (settings.apiBaseUrl.trim()) form.append('apiBaseUrl', settings.apiBaseUrl.trim());
+    if (chunkBlob.size <= HTTP_UPLOAD_SLICE_BYTES) {
+      const result = await uploadSingleDirectChunk({
+        file,
+        sliceBlob: chunkBlob,
+        virtualFileId,
+        partIndex: sliceSpec.partIndex,
+        totalParts,
+        settings,
+        signal,
+      });
+
+      resolvedChannelId = result.channelId || resolvedChannelId;
+      chunks.push({
+        partIndex: sliceSpec.partIndex,
+        messageId: result.messageId,
+        fileId: result.fileId,
+        size: result.size,
+      });
+
+      uploadedSoFar += sliceSpec.size;
+      const elapsedSec = Math.max(0.2, (Date.now() - startedAt) / 1000);
+      onProgress({
+        uploadedBytes: uploadedSoFar,
+        currentPart: sliceSpec.partIndex + 1,
+        totalParts,
+        speedBps: uploadedSoFar / elapsedSec,
+      });
+      continue;
     }
 
-    const res = await fetch('/api/telegram/upload', {
+    // Split >4 MB Telegram chunk into proxy-safe <=4 MB HTTP slices
+    const chunkStartBytes = uploadedSoFar;
+    const httpPlan = computeFileChunkPlan(chunkBlob.size, HTTP_UPLOAD_SLICE_BYTES);
+    const sessionId = `u_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`;
+    let usedFallbackDirect = false;
+
+    for (const subSlice of httpPlan) {
+      if (signal?.aborted) {
+        throw new DOMException('Upload cancelled', 'AbortError');
+      }
+      const headers = await buildAuthHeaders();
+      const subBlob = chunkBlob.slice(subSlice.start, subSlice.end);
+      const form = new FormData();
+      form.append('slice', subBlob, `${file.name}.slice`);
+      form.append('sessionId', sessionId);
+      form.append('sliceIndex', String(subSlice.partIndex));
+      form.append('totalSlices', String(httpPlan.length));
+
+      const partRes = await fetch('/api/telegram/upload-part', {
+        method: 'POST',
+        headers,
+        body: form,
+        signal,
+      });
+
+      if (partRes.status === 404) {
+        const backendAlive = await verifyBackendHealth();
+        if (!backendAlive) {
+          throw new Error(
+            'Backend upload service (/api) is not reachable at this URL (HTTP 404). Make sure the Express server is running instead of static-only hosting.'
+          );
+        }
+      }
+
+      const partData = await parseJsonResponse<{ ok?: boolean; error?: string; code?: string }>(
+        partRes,
+        `Chunk ${sliceSpec.partIndex + 1}/${totalParts} upload`
+      );
+
+      if (!partRes.ok || !partData.ok) {
+        if (partData.code === 'UPLOAD_SESSION_MISSING') {
+          usedFallbackDirect = true;
+          break;
+        }
+        throw new Error(
+          partData.error || `Chunk ${sliceSpec.partIndex + 1}/${totalParts} slice upload failed.`
+        );
+      }
+
+      uploadedSoFar = chunkStartBytes + subSlice.end;
+      const elapsedSec = Math.max(0.2, (Date.now() - startedAt) / 1000);
+      onProgress({
+        uploadedBytes: Math.min(uploadedSoFar, file.size),
+        currentPart: sliceSpec.partIndex + 1,
+        totalParts,
+        speedBps: uploadedSoFar / elapsedSec,
+      });
+    }
+
+    if (usedFallbackDirect) {
+      const directRes = await uploadSingleDirectChunk({
+        file,
+        sliceBlob: chunkBlob,
+        virtualFileId,
+        partIndex: sliceSpec.partIndex,
+        totalParts,
+        settings,
+        signal,
+      });
+      resolvedChannelId = directRes.channelId || resolvedChannelId;
+      chunks.push({
+        partIndex: sliceSpec.partIndex,
+        messageId: directRes.messageId,
+        fileId: directRes.fileId,
+        size: directRes.size,
+      });
+      uploadedSoFar = chunkStartBytes + sliceSpec.size;
+      const elapsedSec = Math.max(0.2, (Date.now() - startedAt) / 1000);
+      onProgress({
+        uploadedBytes: Math.min(uploadedSoFar, file.size),
+        currentPart: sliceSpec.partIndex + 1,
+        totalParts,
+        speedBps: uploadedSoFar / elapsedSec,
+      });
+      continue;
+    }
+
+    const commitHeaders = await buildAuthHeaders();
+    const commitRes = await fetch('/api/telegram/upload-commit', {
       method: 'POST',
-      headers,
-      body: form,
+      headers: {
+        ...commitHeaders,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        sessionId,
+        fileId: virtualFileId,
+        fileName: file.name,
+        partIndex: sliceSpec.partIndex,
+        totalParts,
+        botToken: settings.useCustomConfig ? settings.botToken.trim() : undefined,
+        channelId: settings.useCustomConfig ? settings.channelId.trim() : undefined,
+        apiBaseUrl: settings.useCustomConfig ? settings.apiBaseUrl.trim() : undefined,
+      }),
       signal,
     });
 
-    const data = await parseJsonResponse<{
+    const commitData = await parseJsonResponse<{
       ok?: boolean;
       error?: string;
+      code?: string;
       channelId?: string;
-      partIndex?: number;
       messageId?: number;
       fileId?: string;
       size?: number;
-    }>(res, `Chunk ${sliceSpec.partIndex + 1}/${totalParts} upload`);
+    }>(commitRes, `Chunk ${sliceSpec.partIndex + 1}/${totalParts} commit`);
 
-    if (!res.ok || !data.ok || !data.fileId || !data.messageId) {
-      throw new Error(data.error || `Chunk ${sliceSpec.partIndex + 1}/${totalParts} upload failed.`);
+    if (!commitRes.ok || !commitData.ok || !commitData.fileId || !commitData.messageId) {
+      throw new Error(
+        commitData.error || `Chunk ${sliceSpec.partIndex + 1}/${totalParts} upload failed.`
+      );
     }
 
-    resolvedChannelId = data.channelId || resolvedChannelId;
+    resolvedChannelId = commitData.channelId || resolvedChannelId;
     chunks.push({
       partIndex: sliceSpec.partIndex,
-      messageId: data.messageId,
-      fileId: data.fileId,
-      size: data.size ?? sliceSpec.size,
-    });
-
-    uploadedSoFar += sliceSpec.size;
-    const elapsedSec = Math.max(0.2, (Date.now() - startedAt) / 1000);
-    onProgress({
-      uploadedBytes: uploadedSoFar,
-      currentPart: sliceSpec.partIndex + 1,
-      totalParts,
-      speedBps: uploadedSoFar / elapsedSec,
+      messageId: commitData.messageId,
+      fileId: commitData.fileId,
+      size: commitData.size ?? sliceSpec.size,
     });
   }
 

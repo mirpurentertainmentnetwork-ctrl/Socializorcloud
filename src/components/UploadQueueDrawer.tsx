@@ -138,7 +138,13 @@ export function UploadQueueDrawer({
                 </div>
 
                 <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  <span className="truncate">
+                  <span
+                    className={
+                      task.status === 'failed'
+                        ? 'whitespace-normal break-words text-red-600 dark:text-red-400'
+                        : 'truncate'
+                    }
+                  >
                     {task.status === 'uploading' &&
                       (task.totalParts > 1
                         ? `Uploading part ${task.currentPart}/${task.totalParts}...`
