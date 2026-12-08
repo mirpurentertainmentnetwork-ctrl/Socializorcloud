@@ -1,5 +1,6 @@
 import type { SocializorIndex } from '../types/cloud';
 import { createEmptyIndex, validateAndNormalizeIndex } from '../utils/cloudLogic';
+import { parseJsonResponse } from '../utils/httpJson';
 
 const INDEX_FILE_NAME = 'socializor_cloud_index.json';
 const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
@@ -39,7 +40,10 @@ export async function findOrCreateDriveIndex(accessToken: string): Promise<Drive
     throw new Error(`Failed to query Google Drive appDataFolder: ${errText}`);
   }
 
-  const listJson = (await listRes.json()) as { files?: Array<{ id: string; name: string }> };
+  const listJson = await parseJsonResponse<{ files?: Array<{ id: string; name: string }> }>(
+    listRes,
+    'Google Drive index lookup'
+  );
   const existing = listJson.files?.[0];
 
   if (existing?.id) {
@@ -50,7 +54,7 @@ export async function findOrCreateDriveIndex(accessToken: string): Promise<Drive
     if (!mediaRes.ok) {
       throw new Error('Failed to read socializor_cloud_index.json from Google Drive.');
     }
-    const raw = await mediaRes.json();
+    const raw = await parseJsonResponse<unknown>(mediaRes, 'Google Drive index read');
     return {
       driveFileId: existing.id,
       index: validateAndNormalizeIndex(raw),
@@ -88,7 +92,10 @@ export async function findOrCreateDriveIndex(accessToken: string): Promise<Drive
     throw new Error(`Failed to create Drive index file: ${errText}`);
   }
 
-  const created = (await createRes.json()) as { id: string };
+  const created = await parseJsonResponse<{ id: string }>(
+    createRes,
+    'Google Drive index creation'
+  );
   return {
     driveFileId: created.id,
     index: initialIndex,

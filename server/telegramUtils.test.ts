@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   formatChunkCaption,
   getRetryDelayMs,
+  parseTelegramJsonResponse,
   resolveTelegramApiBase,
   sanitizeContentDispositionFilename,
   validateBotToken,
@@ -51,4 +52,12 @@ test('getRetryDelayMs respects Telegram 429 retry_after', () => {
   assert.equal(getRetryDelayMs(429, 4, 0), 4400);
   assert.equal(getRetryDelayMs(429, 100, 0), 30000);
   assert.equal(getRetryDelayMs(400, undefined, 0), null);
+});
+
+test('parseTelegramJsonResponse surfaces clear error instead of SyntaxError on plain-text errors', async () => {
+  const res = new Response('The page cannot be found', { status: 404 });
+  await assert.rejects(
+    () => parseTelegramJsonResponse(res, 'getMe'),
+    /Telegram API \(getMe\) returned a non-JSON response \(HTTP 404\): "The page cannot be found"/
+  );
 });

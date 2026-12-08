@@ -1,5 +1,6 @@
 import type { TelegramChunk, TelegramConnectionResult, TelegramSettings } from '../types/cloud';
 import { CHUNK_SIZE_BYTES, computeFileChunkPlan } from '../utils/cloudLogic';
+import { parseJsonResponse } from '../utils/httpJson';
 import { getServerAuthToken } from './authService';
 
 async function buildAuthHeaders(): Promise<Record<string, string>> {
@@ -16,8 +17,18 @@ export async function fetchServerConfigStatus(): Promise<{
   hasServerChannel: boolean;
   hasCustomServer: boolean;
 }> {
-  const res = await fetch('/api/telegram/config-status');
-  if (!res.ok) {
+  try {
+    const res = await fetch('/api/telegram/config-status');
+    if (!res.ok) {
+      return {
+        serverDefaultConfigured: false,
+        hasServerToken: false,
+        hasServerChannel: false,
+        hasCustomServer: false,
+      };
+    }
+    return await parseJsonResponse(res, 'Telegram config status');
+  } catch {
     return {
       serverDefaultConfigured: false,
       hasServerToken: false,
@@ -25,7 +36,6 @@ export async function fetchServerConfigStatus(): Promise<{
       hasCustomServer: false,
     };
   }
-  return res.json();
 }
 
 export async function testTelegramConnection(
@@ -48,7 +58,7 @@ export async function testTelegramConnection(
     },
     body: JSON.stringify(payload),
   });
-  return res.json();
+  return parseJsonResponse<TelegramConnectionResult>(res, 'Telegram connection check');
 }
 
 export interface ChunkUploadProgress {
@@ -100,7 +110,7 @@ export async function uploadFileInChunksToTelegram(params: {
       signal,
     });
 
-    const data = (await res.json()) as {
+    const data = await parseJsonResponse<{
       ok?: boolean;
       error?: string;
       channelId?: string;
@@ -108,7 +118,7 @@ export async function uploadFileInChunksToTelegram(params: {
       messageId?: number;
       fileId?: string;
       size?: number;
-    };
+    }>(res, `Chunk ${sliceSpec.partIndex + 1}/${totalParts} upload`);
 
     if (!res.ok || !data.ok || !data.fileId || !data.messageId) {
       throw new Error(data.error || `Chunk ${sliceSpec.partIndex + 1}/${totalParts} upload failed.`);
@@ -162,7 +172,10 @@ export async function prepareTelegramStreamUrl(params: {
     }),
   });
 
-  const data = (await res.json()) as { ok?: boolean; streamUrl?: string; error?: string };
+  const data = await parseJsonResponse<{ ok?: boolean; streamUrl?: string; error?: string }>(
+    res,
+    'Prepare stream'
+  );
   if (!res.ok || !data.ok || !data.streamUrl) {
     throw new Error(data.error || 'Failed to prepare Telegram stream URL.');
   }
@@ -192,7 +205,7 @@ export async function deleteTelegramMessages(params: {
   });
 
   if (!res.ok) {
-    const data = (await res.json()) as { error?: string };
+    const data = await parseJsonResponse<{ error?: string }>(res, 'Delete Telegram messages');
     throw new Error(data.error || 'Failed to delete Telegram messages.');
   }
 }

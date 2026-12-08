@@ -7,6 +7,7 @@ import multer from 'multer';
 import { Readable } from 'node:stream';
 import {
   formatChunkCaption,
+  parseTelegramJsonResponse,
   resolveTelegramApiBase,
   sanitizeContentDispositionFilename,
   telegramFetchWithRetry,
@@ -244,11 +245,11 @@ async function fetchTelegramFileStream(
     `${baseUrl}/bot${botToken}/getFile?file_id=${encodeURIComponent(telegramFileId)}`,
     { method: 'GET' }
   );
-  const getFileJson = (await getFileRes.json()) as {
+  const getFileJson = await parseTelegramJsonResponse<{
     ok: boolean;
     description?: string;
     result?: { file_path?: string };
-  };
+  }>(getFileRes, 'getFile');
 
   if (!getFileRes.ok || !getFileJson.ok || !getFileJson.result?.file_path) {
     throw new Error(getFileJson.description || 'Failed to resolve Telegram file path via getFile.');
@@ -306,11 +307,11 @@ async function createApp() {
       const meRes = await telegramFetchWithRetry(`${creds.baseUrl}/bot${creds.botToken}/getMe`, {
         method: 'GET',
       });
-      const meData = (await meRes.json()) as {
+      const meData = await parseTelegramJsonResponse<{
         ok: boolean;
         description?: string;
         result?: { id: number; username?: string; first_name?: string };
-      };
+      }>(meRes, 'getMe');
       if (!meRes.ok || !meData.ok || !meData.result) {
         res.status(400).json({
           ok: false,
@@ -324,11 +325,11 @@ async function createApp() {
         `${creds.baseUrl}/bot${creds.botToken}/getChat?chat_id=${encodeURIComponent(creds.channelId)}`,
         { method: 'GET' }
       );
-      const chatData = (await chatRes.json()) as {
+      const chatData = await parseTelegramJsonResponse<{
         ok: boolean;
         description?: string;
         result?: { id: number; title?: string; username?: string; type?: string };
-      };
+      }>(chatRes, 'getChat');
       if (!chatRes.ok || !chatData.ok || !chatData.result) {
         res.status(400).json({
           ok: false,
@@ -347,7 +348,7 @@ async function createApp() {
         )}&user_id=${meData.result.id}`,
         { method: 'GET' }
       );
-      const memberData = (await memberRes.json()) as {
+      const memberData = await parseTelegramJsonResponse<{
         ok: boolean;
         description?: string;
         result?: {
@@ -355,7 +356,7 @@ async function createApp() {
           can_post_messages?: boolean;
           can_delete_messages?: boolean;
         };
-      };
+      }>(memberRes, 'getChatMember');
 
       const status = memberData.result?.status || '';
       const isAdmin = status === 'administrator' || status === 'creator';
@@ -464,14 +465,14 @@ async function createApp() {
           }
         );
 
-        const tgData = (await tgRes.json()) as {
+        const tgData = await parseTelegramJsonResponse<{
           ok: boolean;
           description?: string;
           result?: {
             message_id: number;
             document?: { file_id: string; file_size?: number };
           };
-        };
+        }>(tgRes, 'sendDocument');
 
         if (!tgRes.ok || !tgData.ok || !tgData.result?.document?.file_id) {
           res.status(502).json({
@@ -731,7 +732,10 @@ async function createApp() {
             }),
           }
         );
-        const data = (await tgRes.json()) as { ok: boolean; description?: string };
+        const data = await parseTelegramJsonResponse<{ ok: boolean; description?: string }>(
+          tgRes,
+          'deleteMessage'
+        );
         results.push({
           messageId,
           deleted: Boolean(data.ok),
@@ -747,6 +751,22 @@ async function createApp() {
     }
 
     res.json({ ok: true, results });
+  });
+
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ ok: false, error: 'API endpoint not found.' });
+  });
+
+  app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const status =
+      typeof err === 'object' &&
+      err !== null &&
+      'status' in err &&
+      typeof (err as { status?: unknown }).status === 'number'
+        ? (err as { status: number }).status
+        : 500;
+    const message = err instanceof Error ? err.message : 'Internal server error.';
+    res.status(status).json({ ok: false, error: message });
   });
 
   if (!IS_PROD) {

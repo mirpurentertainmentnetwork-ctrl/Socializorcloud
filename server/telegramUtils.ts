@@ -186,3 +186,29 @@ export async function telegramFetchWithRetry(
   }
   throw lastError instanceof Error ? lastError : new Error('Telegram API request failed after retries.');
 }
+
+export async function parseTelegramJsonResponse<T>(
+  response: Response,
+  contextLabel: string
+): Promise<T> {
+  const rawText = await response.text();
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    throw new Error(`Telegram API (${contextLabel}) returned an empty response (HTTP ${response.status}).`);
+  }
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    const snippet = trimmed
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 140);
+    throw new Error(
+      `Telegram API (${contextLabel}) returned a non-JSON response (HTTP ${response.status})${
+        snippet ? `: "${snippet}"` : ''
+      }. Verify your Bot API Server URL.`
+    );
+  }
+}
+

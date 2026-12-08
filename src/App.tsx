@@ -244,9 +244,11 @@ export default function App() {
 
   // Fetch server Telegram config status
   useEffect(() => {
-    fetchServerConfigStatus().then((status) => {
-      setServerDefaultConfigured(status.serverDefaultConfigured);
-    });
+    fetchServerConfigStatus()
+      .then((status) => {
+        setServerDefaultConfigured(status.serverDefaultConfigured);
+      })
+      .catch(() => {});
   }, []);
 
   // Load Drive index when user authenticates
