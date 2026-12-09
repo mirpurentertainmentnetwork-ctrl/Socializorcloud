@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import type { User } from 'firebase/auth';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Cloud, RefreshCw, UploadCloud } from 'lucide-react';
 import {
   ConfirmDialog,
   MoveToFolderModal,
@@ -45,6 +45,14 @@ import {
   uploadFileInChunksToTelegram,
 } from './services/telegramClient';
 import {
+  publishIndexSyncSignal,
+  publishLiveUploadEnd,
+  publishLiveUploadProgress,
+  publishLiveUploadStart,
+  subscribeToCloudIndexSync,
+  subscribeToLiveUploads,
+} from './services/crossDeviceSyncService';
+import {
   loadOrCreateUserPreferences,
   updateUserPreferences,
 } from './services/userPreferencesService';
@@ -53,6 +61,7 @@ import type {
   CloudFile,
   CloudFolder,
   NavSection,
+  RemoteLiveUploadTask,
   SocializorIndex,
   SortDirection,
   SortField,
@@ -144,9 +153,27 @@ export default function App() {
   const [serverDefaultConfigured, setServerDefaultConfigured] = useState(false);
   const [storageSettingsOpen, setStorageSettingsOpen] = useState(false);
 
-  // Upload Queue
+  // Upload Queue & Cross-device transfer activity
   const [uploadTasks, setUploadTasks] = useState<UploadTask[]>([]);
+  const [remoteUploads, setRemoteUploads] = useState<RemoteLiveUploadTask[]>([]);
+  const [uploadDrawerOpen, setUploadDrawerOpen] = useState(false);
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
+
+  const remoteActiveList = useMemo(
+    () =>
+      remoteUploads.filter(
+        (t) => t.isRemote && (t.status === 'uploading' || t.status === 'queued')
+      ),
+    [remoteUploads]
+  );
+  const remoteActiveCount = remoteActiveList.length;
+  const remoteActiveLabel = useMemo(() => {
+    if (remoteActiveList.length === 0) return '';
+    const first = remoteActiveList[0];
+    const pct =
+      first.fileSize > 0 ? Math.round((first.uploadedBytes / first.fileSize) * 100) : 0;
+    return `${first.fileName} (${pct}%) · ${first.deviceName}`;
+  }, [remoteActiveList]);
 
   // Context Menu & Modals
   const [contextMenu, setContextMenu] = useState<{
@@ -318,6 +345,35 @@ export default function App() {
     return () => unsub();
   }, [isDemoMode, loadUserDriveIndex]);
 
+  // Real-time cross-device sync and live uploads
+  useEffect(() => {
+    if (!user || isDemoMode) {
+      setRemoteUploads([]);
+      return;
+    }
+
+    const unsubUploads = subscribeToLiveUploads(user, (tasks) => {
+      setRemoteUploads(tasks);
+    });
+
+    const unsubSync = subscribeToCloudIndexSync(user, async (signal) => {
+      const token = getAccessToken();
+      if (token) {
+        pushToast(
+          'info',
+          `Synced from ${signal.updatedByDevice}`,
+          signal.lastAction || 'Updated files in My Cloud'
+        );
+        await loadUserDriveIndex(token);
+      }
+    });
+
+    return () => {
+      unsubUploads();
+      unsubSync();
+    };
+  }, [user, isDemoMode, loadUserDriveIndex, pushToast]);
+
   const handleGoogleSignIn = async () => {
     setIsSigningIn(true);
     setAuthError(null);
@@ -398,6 +454,9 @@ export default function App() {
         await saveDriveIndex(token, driveFileId, nextIndex);
         setSyncState('synced');
         if (toastTitle) pushToast('success', toastTitle);
+        if (user && !isDemoMode) {
+          publishIndexSyncSignal(user, nextIndex, toastTitle || 'Updated cloud index').catch(() => {});
+        }
       } catch (err) {
         if (err instanceof DriveTokenExpiredError) {
           clearAccessToken();
@@ -417,7 +476,7 @@ export default function App() {
         }
       }
     },
-    [driveFileId, isDemoMode, pushToast]
+    [driveFileId, isDemoMode, pushToast, user]
   );
 
   // Derived items & breadcrumbs
@@ -801,6 +860,21 @@ export default function App() {
 
       const virtualFileId = `fil_${crypto.randomUUID().slice(0, 10)}`;
 
+      if (user && !isDemoMode) {
+        publishLiveUploadStart(user, {
+          id: taskId,
+          fileName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          totalSize: file.size,
+          uploadedBytes: 0,
+          currentPart: 1,
+          totalParts,
+          speedBps: 0,
+          status: 'uploading',
+          parentId: targetParentId,
+        }).catch(() => {});
+      }
+
       try {
         if (isDemoMode) {
           let uploaded = 0;
@@ -880,6 +954,20 @@ export default function App() {
                   : t
               )
             );
+            if (user && !isDemoMode) {
+              publishLiveUploadProgress(user, {
+                id: taskId,
+                fileName: file.name,
+                mimeType: file.type || 'application/octet-stream',
+                totalSize: file.size,
+                uploadedBytes: p.uploadedBytes,
+                currentPart: p.currentPart,
+                totalParts: p.totalParts,
+                speedBps: p.speedBps,
+                status: 'uploading',
+                parentId: targetParentId,
+              }).catch(() => {});
+            }
           },
         });
 
@@ -913,9 +1001,15 @@ export default function App() {
             t.id === taskId ? { ...t, status: 'completed', uploadedBytes: file.size } : t
           )
         );
+        if (user && !isDemoMode) {
+          publishLiveUploadEnd(user, taskId, 'completed', file.size).catch(() => {});
+        }
         pushToast('success', `Uploaded "${file.name}" to Telegram & synced to Drive`);
       } catch (err) {
         const isAbort = err instanceof DOMException && err.name === 'AbortError';
+        if (user && !isDemoMode) {
+          publishLiveUploadEnd(user, taskId, isAbort ? 'cancelled' : 'failed').catch(() => {});
+        }
         setUploadTasks((prev) =>
           prev.map((t) =>
             t.id === taskId
@@ -942,7 +1036,7 @@ export default function App() {
         abortControllersRef.current.delete(taskId);
       }
     },
-    [commitIndexChange, isDemoMode, pushToast, tgSettings]
+    [commitIndexChange, isDemoMode, pushToast, tgSettings, user]
   );
 
   const enqueueFilesForUpload = useCallback(
@@ -1187,10 +1281,52 @@ export default function App() {
         user={user}
         isDemoMode={isDemoMode}
         syncState={syncState}
+        remoteActiveCount={remoteActiveCount}
+        remoteActiveLabel={remoteActiveLabel}
+        onOpenUploadQueue={() => setUploadDrawerOpen((prev) => !prev)}
         onReconnectGoogle={handleGoogleSignIn}
         onSignOut={handleSignOut}
         onOpenStorageSettings={() => setStorageSettingsOpen(true)}
       />
+
+      {/* Remote Upload in Progress Live Banner (Phone sees what PC is currently uploading!) */}
+      {remoteActiveCount > 0 && !isDemoMode && (
+        <div className="shrink-0 px-4 py-2.5 bg-gradient-to-r from-blue-500/10 via-indigo-500/10 to-blue-500/10 border-b border-blue-300 dark:border-blue-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-blue-900 dark:text-blue-200 min-w-0">
+            <RefreshCw className="w-4 h-4 text-blue-600 dark:text-blue-400 animate-spin shrink-0" />
+            <span className="truncate">
+              <strong>Live Upload from another device:</strong> {remoteActiveLabel}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setUploadDrawerOpen(true)}
+            className="h-6 px-2.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1 shadow-xs transition-colors shrink-0"
+          >
+            <span>View Live Progress</span>
+          </button>
+        </div>
+      )}
+
+      {/* Migrate Local Index to Google Drive Banner */}
+      {hasLocalBackup && !isDemoMode && syncState !== 'synced' && (
+        <div className="shrink-0 px-4 py-2.5 bg-blue-50 dark:bg-blue-950/60 border-b border-blue-200 dark:border-blue-900/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-blue-900 dark:text-blue-200">
+            <Cloud className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+            <span>
+              Local file index detected in your browser. Migrate your index to Google Drive to sync across all your devices!
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleMigrateToDrive}
+            className="h-7 px-3 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1.5 shadow-sm transition-colors"
+          >
+            <UploadCloud className="w-3.5 h-3.5" />
+            <span>Migrate to Google Drive</span>
+          </button>
+        </div>
+      )}
 
       {/* Graceful Token Expiration Banner */}
       {syncState === 'expired' && !isDemoMode && (
@@ -1344,6 +1480,9 @@ export default function App() {
 
       <UploadQueueDrawer
         tasks={uploadTasks}
+        remoteTasks={remoteUploads}
+        isOpen={uploadDrawerOpen}
+        onClose={() => setUploadDrawerOpen(false)}
         onCancelTask={(taskId) => {
           abortControllersRef.current.get(taskId)?.abort();
         }}

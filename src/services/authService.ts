@@ -20,9 +20,29 @@ provider.setCustomParameters({
   prompt: 'select_account',
 });
 
-// Strict in-memory caching for Google OAuth access token (never localStorage/sessionStorage)
+const TOKEN_STORAGE_KEY = 'socializor_google_access_token_v1';
+
 let isSigningIn = false;
-let cachedAccessToken: string | null = null;
+let cachedAccessToken: string | null = (() => {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+})();
+
+function saveAccessTokenToStorage(token: string | null): void {
+  cachedAccessToken = token;
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
 
 export const initAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
@@ -30,14 +50,23 @@ export const initAuth = (
 ) => {
   return onAuthStateChanged(auth, async (user: User | null) => {
     if (user) {
-      if (cachedAccessToken) {
-        onAuthSuccess?.(user, cachedAccessToken);
+      const activeToken = cachedAccessToken || (() => {
+        try {
+          return localStorage.getItem(TOKEN_STORAGE_KEY);
+        } catch {
+          return null;
+        }
+      })();
+
+      if (activeToken) {
+        cachedAccessToken = activeToken;
+        onAuthSuccess?.(user, activeToken);
       } else if (!isSigningIn) {
-        // User has an active Firebase session, but Google Drive OAuth token expired/cleared on reload
+        // Active Firebase user session exists, but access token missing/expired
         onAuthFailure?.(user);
       }
     } else {
-      cachedAccessToken = null;
+      saveAccessTokenToStorage(null);
       onAuthFailure?.(null);
     }
   });
@@ -51,29 +80,36 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
     if (!credential?.accessToken) {
       throw new Error('Failed to obtain Google Drive access token from sign-in.');
     }
-    cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
+    saveAccessTokenToStorage(credential.accessToken);
+    return { user: result.user, accessToken: credential.accessToken };
   } finally {
     isSigningIn = false;
   }
 };
 
 export const getAccessToken = (): string | null => {
+  if (!cachedAccessToken) {
+    try {
+      cachedAccessToken = localStorage.getItem(TOKEN_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
   return cachedAccessToken;
 };
 
 export const clearAccessToken = (): void => {
-  cachedAccessToken = null;
+  saveAccessTokenToStorage(null);
 };
 
 export const getServerAuthToken = async (): Promise<string | null> => {
   if (auth.currentUser) {
     return auth.currentUser.getIdToken();
   }
-  return cachedAccessToken;
+  return getAccessToken();
 };
 
 export const logout = async (): Promise<void> => {
-  cachedAccessToken = null;
+  saveAccessTokenToStorage(null);
   await auth.signOut();
 };

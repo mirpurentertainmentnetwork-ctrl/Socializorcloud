@@ -86,3 +86,31 @@ export interface ToastItem {
   title: string;
   description?: string;
 }
+
+export interface RemoteLiveUploadTask {
+  id: string;
+  userId: string;
+  fileName: string;
+  fileSize: number;
+  uploadedBytes: number;
+  currentPart: number;
+  totalParts: number;
+  speedBps: number;
+  status: 'queued' | 'uploading' | 'completed' | 'failed' | 'cancelled';
+  deviceName: string;
+  deviceId: string;
+  createdAt: string;
+  updatedAt: string;
+  isRemote?: boolean;
+}
+
+export interface CloudIndexSyncSignal {
+  userId: string;
+  version: number;
+  filesCount: number;
+  totalBytes: number;
+  lastAction: string;
+  updatedByDevice: string;
+  updatedAt: string;
+}
+

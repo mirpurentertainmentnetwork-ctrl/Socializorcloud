@@ -45,12 +45,157 @@
         }
       },
       "required": ["uid", "email", "theme", "viewMode", "createdAt", "updatedAt"]
+    },
+    "LiveUploadTask": {
+      "title": "LiveUploadTask",
+      "description": "Real-time file upload status tracked across devices for the authenticated user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique upload task identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Name of the file being uploaded.",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "fileSize": {
+          "type": "number",
+          "description": "Total size of the file in bytes."
+        },
+        "uploadedBytes": {
+          "type": "number",
+          "description": "Number of bytes uploaded so far."
+        },
+        "currentPart": {
+          "type": "number",
+          "description": "Current chunk part number being uploaded."
+        },
+        "totalParts": {
+          "type": "number",
+          "description": "Total number of 18 MB chunks."
+        },
+        "speedBps": {
+          "type": "number",
+          "description": "Current estimated upload transfer speed in bytes per second."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["queued", "uploading", "completed", "failed", "cancelled"],
+          "description": "Current status of the upload task."
+        },
+        "deviceName": {
+          "type": "string",
+          "description": "Label of the device performing the upload (e.g. PC, Phone).",
+          "maxLength": 80
+        },
+        "deviceId": {
+          "type": "string",
+          "description": "Unique identifier for this browser/device session.",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when upload task was initiated."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when task progress was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "fileName",
+        "fileSize",
+        "uploadedBytes",
+        "currentPart",
+        "totalParts",
+        "speedBps",
+        "status",
+        "deviceName",
+        "deviceId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudIndexSync": {
+      "title": "CloudIndexSync",
+      "description": "Cross-device sync signal notifying other active devices of index updates.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "version": {
+          "type": "number",
+          "description": "Monotonically increasing index revision sequence."
+        },
+        "filesCount": {
+          "type": "number",
+          "description": "Total count of active files in the index."
+        },
+        "totalBytes": {
+          "type": "number",
+          "description": "Total size in bytes of all active files."
+        },
+        "lastAction": {
+          "type": "string",
+          "description": "Description of the most recent index mutation.",
+          "maxLength": 200
+        },
+        "updatedByDevice": {
+          "type": "string",
+          "description": "Device that initiated the latest change.",
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when index change was synced."
+        }
+      },
+      "required": [
+        "userId",
+        "version",
+        "filesCount",
+        "totalBytes",
+        "lastAction",
+        "updatedByDevice",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserPreference" },
       "description": "Private user workspace preference document owned exclusively by the authenticated user."
+    },
+    "/users/{userId}/liveUploads/{uploadId}": {
+      "schema": { "$ref": "#/entities/LiveUploadTask" },
+      "description": "Real-time multi-device upload tasks tracking active and recent uploads for the user."
+    },
+    "/users/{userId}/cloudIndex/{docId}": {
+      "schema": { "$ref": "#/entities/CloudIndexSync" },
+      "description": "Real-time index synchronization signal triggering instant updates on phone and PC."
     }
   }
 }

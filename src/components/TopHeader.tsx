@@ -25,6 +25,9 @@ interface TopHeaderProps {
   user: User | null;
   isDemoMode: boolean;
   syncState: DriveSyncState;
+  remoteActiveCount?: number;
+  remoteActiveLabel?: string;
+  onOpenUploadQueue?: () => void;
   onReconnectGoogle: () => void;
   onSignOut: () => void;
   onOpenStorageSettings: () => void;
@@ -39,6 +42,9 @@ export function TopHeader({
   user,
   isDemoMode,
   syncState,
+  remoteActiveCount,
+  remoteActiveLabel,
+  onOpenUploadQueue,
   onReconnectGoogle,
   onSignOut,
   onOpenStorageSettings,
@@ -112,8 +118,21 @@ export function TopHeader({
         </div>
       </div>
 
-      {/* Zone 3: Theme + Account Dropdown */}
+      {/* Zone 3: Live Uploads Badge + Theme + Account Dropdown */}
       <div className="order-2 sm:order-3 flex items-center gap-2 shrink-0" ref={menuRef}>
+        {Boolean(remoteActiveCount && remoteActiveCount > 0) && (
+          <button
+            type="button"
+            onClick={onOpenUploadQueue}
+            title={remoteActiveLabel || 'Upload in progress from another device'}
+            className="h-8 px-2.5 rounded-lg bg-blue-50 dark:bg-blue-950/80 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 shadow-xs hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors animate-pulse"
+          >
+            <RefreshCw className="w-3.5 h-3.5 animate-spin text-blue-600 dark:text-blue-400" />
+            <span className="hidden sm:inline">{remoteActiveLabel || 'Uploading from PC...'}</span>
+            <span className="sm:hidden font-mono font-bold text-[11px]">{remoteActiveCount} Live</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onToggleTheme}

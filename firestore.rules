@@ -49,6 +49,59 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidLiveUpload(data, userId, uploadId) {
+      return data.keys().hasAll(['id', 'userId', 'fileName', 'fileSize', 'uploadedBytes', 'currentPart', 'totalParts', 'speedBps', 'status', 'deviceName', 'deviceId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'fileName', 'fileSize', 'uploadedBytes', 'currentPart', 'totalParts', 'speedBps', 'status', 'deviceName', 'deviceId', 'createdAt', 'updatedAt'])
+        && data.id is string
+        && data.id == uploadId
+        && isValidId(data.id)
+        && data.userId is string
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.fileName is string
+        && data.fileName.size() >= 1
+        && data.fileName.size() <= 255
+        && data.fileSize is number
+        && data.fileSize >= 0
+        && data.uploadedBytes is number
+        && data.uploadedBytes >= 0
+        && data.currentPart is number
+        && data.currentPart >= 0
+        && data.totalParts is number
+        && data.totalParts >= 0
+        && data.speedBps is number
+        && data.speedBps >= 0
+        && data.status in ['queued', 'uploading', 'completed', 'failed', 'cancelled']
+        && data.deviceName is string
+        && data.deviceName.size() >= 1
+        && data.deviceName.size() <= 80
+        && data.deviceId is string
+        && data.deviceId.size() >= 1
+        && data.deviceId.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCloudIndexSync(data, userId) {
+      return data.keys().hasAll(['userId', 'version', 'filesCount', 'totalBytes', 'lastAction', 'updatedByDevice', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'version', 'filesCount', 'totalBytes', 'lastAction', 'updatedByDevice', 'updatedAt'])
+        && data.userId is string
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && data.version is number
+        && data.version >= 1
+        && data.filesCount is number
+        && data.filesCount >= 0
+        && data.totalBytes is number
+        && data.totalBytes >= 0
+        && data.lastAction is string
+        && data.lastAction.size() <= 200
+        && data.updatedByDevice is string
+        && data.updatedByDevice.size() <= 80
+        && data.updatedAt is timestamp;
+    }
+
     // Startup connection check document (read-only probe, never writable)
     match /test/connection {
       allow get: if true;
@@ -75,6 +128,52 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'theme', 'viewMode', 'updatedAt']);
 
       allow delete: if isValidId(userId) && isOwner(userId);
+
+      // Subcollection for real-time live uploads across devices
+      match /liveUploads/{uploadId} {
+        allow get, list: if isValidId(userId) && isOwner(userId);
+
+        allow create: if isValidId(userId)
+          && isValidId(uploadId)
+          && isOwner(userId)
+          && isValidLiveUpload(incoming(), userId, uploadId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId)
+          && isValidId(uploadId)
+          && isOwner(userId)
+          && isValidLiveUpload(incoming(), userId, uploadId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().fileName == existing().fileName
+          && incoming().fileSize == existing().fileSize
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isValidId(userId) && isValidId(uploadId) && isOwner(userId);
+      }
+
+      // Subcollection for cross-device index synchronization signals
+      match /cloudIndex/{docId} {
+        allow get: if isValidId(userId) && isOwner(userId);
+        allow list: if false;
+
+        allow create: if isValidId(userId)
+          && isValidId(docId)
+          && isOwner(userId)
+          && isValidCloudIndexSync(incoming(), userId)
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId)
+          && isValidId(docId)
+          && isOwner(userId)
+          && isValidCloudIndexSync(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+      }
     }
   }
 }
