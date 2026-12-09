@@ -33,6 +33,8 @@ import {
 import {
   DriveTokenExpiredError,
   findOrCreateDriveIndex,
+  loadLocalIndexBackup,
+  migrateLocalIndexToDrive,
   saveDriveIndex,
 } from './services/driveIndexService';
 import {
@@ -1064,6 +1066,31 @@ export default function App() {
     pushToast('success', 'Storage settings updated');
   };
 
+  const hasLocalBackup = useMemo(() => {
+    const backup = loadLocalIndexBackup();
+    return Boolean(backup && (backup.files.length > 0 || backup.folders.length > 0));
+  }, []);
+
+  const handleMigrateToDrive = async () => {
+    const token = getAccessToken();
+    if (!token) {
+      pushToast('error', 'Sign in required', 'Please sign in with Google to migrate your index to Drive.');
+      return;
+    }
+    setSyncState('syncing');
+    try {
+      const handle = await migrateLocalIndexToDrive(token, driveFileId);
+      setDriveFileId(handle.driveFileId);
+      setIndex(handle.index);
+      setSyncState('synced');
+      pushToast('success', 'Successfully migrated local index to Google Drive!');
+    } catch (err) {
+      setSyncState('error');
+      pushToast('error', 'Migration failed', err instanceof Error ? err.message : undefined);
+      throw err;
+    }
+  };
+
   // Selection helpers
   const selectedTargets: SelectedItemRef[] = useMemo(() => {
     const out: SelectedItemRef[] = [];
@@ -1345,8 +1372,10 @@ export default function App() {
         settings={tgSettings}
         serverDefaultConfigured={serverDefaultConfigured}
         isDemoMode={isDemoMode}
+        hasLocalBackup={hasLocalBackup}
         onSave={handleSaveStorageSettings}
         onTestConnection={testTelegramConnection}
+        onMigrateToDrive={handleMigrateToDrive}
         onClose={() => setStorageSettingsOpen(false)}
       />
 

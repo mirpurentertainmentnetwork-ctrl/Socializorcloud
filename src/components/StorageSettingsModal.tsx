@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Loader2, ShieldAlert, X } from 'lucide-react';
+import { CheckCircle2, Loader2, ShieldAlert, X, UploadCloud } from 'lucide-react';
 import type { TelegramConnectionResult, TelegramSettings } from '../types/cloud';
 
 interface StorageSettingsModalProps {
@@ -7,8 +7,10 @@ interface StorageSettingsModalProps {
   settings: TelegramSettings;
   serverDefaultConfigured: boolean;
   isDemoMode: boolean;
+  hasLocalBackup?: boolean;
   onSave: (settings: TelegramSettings) => void;
   onTestConnection: (settings: TelegramSettings) => Promise<TelegramConnectionResult>;
+  onMigrateToDrive?: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -17,12 +19,15 @@ export function StorageSettingsModal({
   settings,
   serverDefaultConfigured,
   isDemoMode,
+  hasLocalBackup,
   onSave,
   onTestConnection,
+  onMigrateToDrive,
   onClose,
 }: StorageSettingsModalProps) {
   const [draft, setDraft] = useState<TelegramSettings>(settings);
   const [testing, setTesting] = useState(false);
+  const [migrating, setMigrating] = useState(false);
   const [testResult, setTestResult] = useState<TelegramConnectionResult | null>(null);
 
   useEffect(() => {
@@ -51,21 +56,38 @@ export function StorageSettingsModal({
     }
   };
 
+  const handleMigrate = async () => {
+    if (!onMigrateToDrive) return;
+    setMigrating(true);
+    try {
+      await onMigrateToDrive();
+      onClose();
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        source: 'custom',
+        error: err instanceof Error ? err.message : 'Migration failed.',
+      });
+    } finally {
+      setMigrating(false);
+    }
+  };
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Telegram Storage Settings"
+      aria-label="Storage Settings"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-[1px] p-4"
     >
       <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Storage Settings
+              Storage Settings & Migration
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Configure Telegram Bot storage backend (18 MB uncompressed chunks)
+              Configure Telegram Bot storage and Google Drive index synchronization
             </p>
           </div>
           <button
@@ -79,6 +101,28 @@ export function StorageSettingsModal({
         </div>
 
         <div className="p-5 space-y-4">
+          {hasLocalBackup && !isDemoMode && (
+            <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900/60 text-xs space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-blue-900 dark:text-blue-200">
+                  Local Index Backup Available
+                </span>
+                <button
+                  type="button"
+                  onClick={handleMigrate}
+                  disabled={migrating}
+                  className="h-7 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {migrating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UploadCloud className="w-3.5 h-3.5" />}
+                  <span>Migrate to Google Drive</span>
+                </button>
+              </div>
+              <p className="text-blue-700 dark:text-blue-300">
+                You have local index backups in this browser. Click migrate to upload your index to your Google Drive appDataFolder so it syncs across all your devices.
+              </p>
+            </div>
+          )}
+
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs space-y-1">
             <p className="font-semibold text-slate-800 dark:text-slate-200">
               Server Default Environment
