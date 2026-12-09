@@ -1,3 +1,12 @@
+export class PreviewAuthCookieError extends Error {
+  constructor(
+    message = 'Browser security cookies are blocked or expired in this embedded preview. Reload the page or open the app in a new tab, then retry.'
+  ) {
+    super(message);
+    this.name = 'PreviewAuthCookieError';
+  }
+}
+
 function stripHtmlAndTruncate(raw: string, maxLen = 140): string {
   const withoutTags = raw
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
@@ -9,9 +18,39 @@ function stripHtmlAndTruncate(raw: string, maxLen = 140): string {
   return `${withoutTags.slice(0, maxLen)}…`;
 }
 
+function isCookieCheckOrAuthHtml(res: Response, bodyText: string): boolean {
+  const url = (res.url || '').toLowerCase();
+  if (url.includes('__cookie_check.html') || url.includes('applet-auth-bridge')) {
+    return true;
+  }
+  const lower = bodyText.toLowerCase();
+  return (
+    lower.includes('action required to load your app') ||
+    lower.includes('blocking a required security cookie') ||
+    (lower.includes('<title>cookie check</title>') && lower.includes('<html'))
+  );
+}
+
+function isWarmupHtml(bodyText: string): boolean {
+  const lower = bodyText.toLowerCase();
+  return lower.includes('<title>starting server...</title>') && lower.includes('<html');
+}
+
 export async function parseJsonResponse<T>(res: Response, contextLabel: string): Promise<T> {
+  if (res.type === 'opaqueredirect' || res.status === 0) {
+    throw new PreviewAuthCookieError();
+  }
+
   const rawText = await res.text();
   const trimmed = rawText.trim();
+
+  if (isCookieCheckOrAuthHtml(res, trimmed)) {
+    throw new PreviewAuthCookieError();
+  }
+
+  if (isWarmupHtml(trimmed)) {
+    throw new Error(`${contextLabel}: Server is still starting up. Please wait a moment and retry.`);
+  }
 
   if (!trimmed) {
     if (!res.ok) {

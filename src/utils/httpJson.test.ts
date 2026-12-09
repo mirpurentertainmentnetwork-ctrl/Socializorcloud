@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseJsonResponse } from './httpJson.ts';
+import { PreviewAuthCookieError, parseJsonResponse } from './httpJson.ts';
 
 test('parseJsonResponse parses valid JSON payloads', async () => {
   const res = new Response(JSON.stringify({ ok: true, count: 3 }), {
@@ -31,4 +31,14 @@ test('parseJsonResponse strips HTML tags on non-JSON gateway/error responses', a
     () => parseJsonResponse(res, 'Chunk upload'),
     /temporarily unavailable \(HTTP 502\)/
   );
+});
+
+test('parseJsonResponse detects AI Studio cookie-check HTML and throws PreviewAuthCookieError', async () => {
+  const html =
+    '<!doctype html><html><head><title>Cookie check</title></head><body><h1>Action required to load your app</h1><p>It looks like your browser is blocking a required security cookie</p></body></html>';
+  const res = new Response(html, {
+    status: 200,
+    headers: { 'Content-Type': 'text/html' },
+  });
+  await assert.rejects(() => parseJsonResponse(res, 'Chunk 1/4 upload'), PreviewAuthCookieError);
 });

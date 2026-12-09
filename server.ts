@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import multer from 'multer';
 import { Readable } from 'node:stream';
@@ -19,6 +20,7 @@ import {
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
+const APP_ROOT = path.dirname(fileURLToPath(import.meta.url));
 
 interface FirebaseConfigFile {
   apiKey?: string;
@@ -295,9 +297,8 @@ async function fetchTelegramFileStream(
   return { response: fileRes, filePath };
 }
 
-async function createApp() {
-  const app = express();
-  app.use(express.json({ limit: '2mb' }));
+const app = express();
+app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, service: 'socializor-cloud', timestamp: new Date().toISOString() });
@@ -1010,27 +1011,28 @@ async function createApp() {
     res.status(status).json({ ok: false, error: message });
   });
 
-  if (!IS_PROD) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
+  const distDir = path.resolve(APP_ROOT, 'dist');
+  const distIndex = path.join(distDir, 'index.html');
+
+  if (!IS_PROD || !fs.existsSync(distIndex)) {
+    import('vite').then(async ({ createServer: createViteServer }) => {
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    }).catch(() => {});
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      res.sendFile(distIndex);
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Socializor Cloud server listening on http://0.0.0.0:${PORT}`);
-  });
-}
+  if (process.env.VERCEL !== '1' && process.env.NODE_ENV !== 'test') {
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`Socializor Cloud server listening on http://0.0.0.0:${PORT}`);
+    });
+  }
 
-createApp().catch((err) => {
-  console.error('Failed to start Socializor Cloud server:', err);
-  process.exit(1);
-});
+  export default app;
